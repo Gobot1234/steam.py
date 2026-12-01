@@ -429,26 +429,23 @@ class Client:
 
         self._closed = True
 
+        async def close_gateway() -> None:
+            with suppress(ConnectionClosed):
+                await self._state.handle_close()
+
+        async def deactivate_tickets_and_clear_presence() -> None:
+            with suppress(ConnectionClosed):
+                tickets = tuple(self._state._active_auth_tickets.values())
+                if tickets:
+                    await self._state.deactivate_auth_session_tickets(*tickets)
+                await self.change_presence(apps=[])
+
         async with AsyncExitStack() as cleanup:
             cleanup.callback(self._ready.clear)
             cleanup.push_async_callback(self.http.close)
-            if self.ws is None:
-                return
-
-            async def close_gateway() -> None:
-                with suppress(ConnectionClosed):
-                    await self._state.handle_close()
-
-            cleanup.push_async_callback(close_gateway)
-
-            async def deactivate_tickets_and_clear_presence() -> None:
-                with suppress(ConnectionClosed):
-                    tickets = tuple(self._state._active_auth_tickets.values())
-                    if tickets:
-                        await self._state.deactivate_auth_session_tickets(*tickets)
-                    await self.change_presence(apps=[])
-
-            cleanup.push_async_callback(deactivate_tickets_and_clear_presence)
+            if self.ws is not None:
+                cleanup.push_async_callback(close_gateway)
+                cleanup.push_async_callback(deactivate_tickets_and_clear_presence)
 
     def clear(self) -> None:
         """Clears the internal state of the bot. After this, the bot can be considered "re-opened", i.e.
