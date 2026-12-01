@@ -437,7 +437,7 @@ class Client:
                     tickets = tuple(self._state._active_auth_tickets.values())
                     if tickets:
                         await self._state.deactivate_auth_session_tickets(*tickets)
-                    await self.change_presence(apps=[])  # disconnect from games
+                    await self.change_presence(apps=[])
                 except ConnectionClosed:
                     pass
                 finally:
