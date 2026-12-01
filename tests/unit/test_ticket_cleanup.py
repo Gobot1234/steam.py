@@ -1,23 +1,90 @@
 import asyncio
+import struct
 from collections.abc import Iterable
 from unittest.mock import AsyncMock, MagicMock
 from zlib import crc32
 
 import pytest
+from aiohttp import WSMessage, WSMsgType
 
+import steam.client
 from steam import App, AuthSessionResponse, Client
-from steam.gateway import ConnectionClosed
+from steam.gateway import ConnectionClosed, SteamWebSocket
 from steam.protobufs import client_server
 
 
+@pytest.mark.parametrize("cancel_login", [False, True])
+@pytest.mark.parametrize("acknowledge", [False, True])
 @pytest.mark.asyncio
-async def test_close_without_tickets_closes_gateway_before_http(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_shutdown_ticket_cleanup_does_not_hang(
+    monkeypatch: pytest.MonkeyPatch, cancel_login: bool, acknowledge: bool
+) -> None:
+    client = Client()
+    polling = asyncio.Event()
+    replies: asyncio.Queue[bytes] = asyncio.Queue()
+    socket = MagicMock(closed=False)
+    ws = SteamWebSocket(client._state, socket, MagicMock(), MagicMock(url="test"))
+    monkeypatch.setattr(steam.client, "_CLOSE_TIMEOUT", 0.05)
+
+    async def receive() -> WSMessage:
+        polling.set()
+        return WSMessage(WSMsgType.BINARY, await replies.get(), "")
+
+    async def send(data: bytes) -> None:
+        if struct.unpack_from("<I", data)[0] & 0x7FFFFFFF == client_server.CMsgClientAuthList.MSG and acknowledge:
+            await replies.put(
+                bytes(client_server.CMsgClientAuthListAck(message_sequence=client._state._auth_seq_me + 1))
+            )
+
+    async def close(**kwargs: object) -> None:
+        socket.closed = True
+
+    async def connect(current: Client, **kwargs: object) -> SteamWebSocket:
+        current.http.user = MagicMock(id64=123)
+        current._state._active_auth_tickets[1824220, 123] = MagicMock(
+            app=App(id=1824220), user=current.user, auth_ticket=b"active-ticket"
+        )
+        current._ready.set()
+        return ws
+
+    socket.receive = AsyncMock(side_effect=receive)
+    socket.send_bytes = AsyncMock(side_effect=send)
+    socket.close = AsyncMock(side_effect=close)
+
+    async with client:
+        login = asyncio.create_task(client._login(connect))
+        try:
+            await asyncio.wait_for(polling.wait(), 1)
+            if cancel_login:
+                login.cancel()
+            else:
+                await asyncio.wait_for(client.close(), 1)
+                login.cancel()
+            await asyncio.wait_for(asyncio.shield(login), 1)
+
+            assert client.is_closed()
+            assert not client.is_ready()
+            assert client.http._session.closed
+            assert ws.closed
+            processed_ack = acknowledge and not cancel_login
+            assert client._state._auth_seq_me == int(processed_ack)
+            assert replies.qsize() == int(acknowledge and cancel_login)
+        finally:
+            login.cancel()
+            await asyncio.wait_for(asyncio.gather(login, return_exceptions=True), 1)
+
+
+@pytest.mark.parametrize("ticket_count", [0, 1, 2])
+@pytest.mark.asyncio
+async def test_close_cleanup_order(monkeypatch: pytest.MonkeyPatch, ticket_count: int) -> None:
     client = Client()
     client._closed = False
     client._ready.set()
     client.ws = MagicMock()
     events = []
-    deactivate = AsyncMock()
+    tickets = [MagicMock() for _ in range(ticket_count)]
+    client._state._active_auth_tickets.update({(index, 123): ticket for index, ticket in enumerate(tickets)})
+    deactivate = AsyncMock(side_effect=lambda *args: events.append("deactivate"))
     monkeypatch.setattr(client._state, "deactivate_auth_session_tickets", deactivate)
     monkeypatch.setattr(client._state, "handle_close", AsyncMock(side_effect=lambda: events.append("gateway")))
     monkeypatch.setattr(client, "change_presence", AsyncMock(side_effect=lambda **kwargs: events.append("presence")))
@@ -25,23 +92,28 @@ async def test_close_without_tickets_closes_gateway_before_http(monkeypatch: pyt
 
     await client.close()
 
-    deactivate.assert_not_awaited()
-    assert events == ["presence", "gateway", "http"]
+    if tickets:
+        deactivate.assert_awaited_once_with(*tickets)
+    else:
+        deactivate.assert_not_awaited()
+    assert events == (["deactivate"] if tickets else []) + ["presence", "gateway", "http"]
     assert not client.is_ready()
+    await client.close()
+    assert client.http.close.await_count == 1
 
 
 @pytest.mark.parametrize(
-    "app_ids, keyword, expected",
+    "args, kwargs, expected",
     [
-        (None, False, {7}),
-        ([1824220], False, {7, 1824220}),
-        ({1824220}, True, {7, 1824220}),
-        (iter([7, 1824220]), False, {7, 1824220}),
+        ((), {}, {7}),
+        (([1824220],), {}, {7, 1824220}),
+        ((), {"force_app_ids": {1824220}}, {7, 1824220}),
+        ((iter([7, 1824220]),), {}, {7, 1824220}),
     ],
 )
 @pytest.mark.asyncio
 async def test_auth_list_accepts_optional_positional_or_keyword_app_ids(
-    app_ids: Iterable[int] | None, keyword: bool, expected: set[int]
+    args: tuple[Iterable[int], ...], kwargs: dict[str, Iterable[int]], expected: set[int]
 ) -> None:
     client = Client()
     client.http.user = MagicMock(id64=123)
@@ -55,12 +127,7 @@ async def test_auth_list_accepts_optional_positional_or_keyword_app_ids(
     state._auth_seq_me = 6
     state._auth_seq_them = 3
 
-    if app_ids is None:
-        await state.send_auth_list()
-    elif keyword:
-        await state.send_auth_list(force_app_ids=app_ids)
-    else:
-        await state.send_auth_list(app_ids)
+    await state.send_auth_list(*args, **kwargs)
 
     message = send.call_args.args[0]
     assert set(message.app_ids) == expected
@@ -95,7 +162,6 @@ async def test_close_without_gateway_still_closes_http_and_clears_ready(
 @pytest.mark.parametrize(
     "revocation_error, gateway_error",
     [
-        (None, None),
         (RuntimeError("unavailable"), None),
         (asyncio.CancelledError(), None),
         (ConnectionClosed(MagicMock(url="test")), None),
@@ -105,7 +171,7 @@ async def test_close_without_gateway_still_closes_http_and_clears_ready(
 @pytest.mark.asyncio
 async def test_close_cleans_up_after_revocation_failure(
     monkeypatch: pytest.MonkeyPatch,
-    revocation_error: BaseException | None,
+    revocation_error: BaseException,
     gateway_error: Exception | None,
 ) -> None:
     client = Client()
@@ -122,7 +188,7 @@ async def test_close_cleans_up_after_revocation_failure(
     monkeypatch.setattr(client.http, "close", http_close)
     monkeypatch.setattr(client, "change_presence", AsyncMock())
 
-    if revocation_error is None or isinstance(revocation_error, ConnectionClosed):
+    if isinstance(revocation_error, ConnectionClosed):
         await client.close()
     else:
         with pytest.raises(type(revocation_error)):
@@ -136,27 +202,20 @@ async def test_close_cleans_up_after_revocation_failure(
     assert http_close.await_count == 1
 
 
+@pytest.mark.parametrize(
+    "removed, remaining",
+    [
+        (((7, 123),), ()),
+        (((7, 456),), ()),
+        (((7, 123), (8, 456)), ((9, 123),)),
+        (((8, 456), (7, 123)), ((9, 123),)),
+        (((7, 123),), ((7, 456),)),
+    ],
+)
 @pytest.mark.asyncio
-async def test_own_ticket_removal_notifies_steam(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = Client()
-    client.http.user = MagicMock(id64=123)
-    ticket = MagicMock(app=App(id=1824220), user=client.user)
-    state = client._state
-    state._active_auth_tickets[1824220, 123] = ticket
-    send = AsyncMock()
-    monkeypatch.setattr(state, "send_auth_list", send)
-
-    await state.deactivate_auth_session_tickets(ticket)
-
-    assert not state._active_auth_tickets
-    send.assert_awaited_once_with(force_app_ids={1824220})
-    with pytest.raises(AssertionError):
-        await state.deactivate_auth_session_tickets()
-    assert send.await_count == 1
-
-
-@pytest.mark.asyncio
-async def test_last_ticket_removal_sends_app_id_with_an_empty_ticket_list() -> None:
+async def test_deactivate_tickets_preserves_app_ids_and_remaining_tickets(
+    removed: tuple[tuple[int, int], ...], remaining: tuple[tuple[int, int], ...]
+) -> None:
     client = Client()
     client.http.user = MagicMock(id64=123)
     client.ws = MagicMock()
@@ -164,37 +223,30 @@ async def test_last_ticket_removal_sends_app_id_with_an_empty_ticket_list() -> N
         return_value=client_server.CMsgClientAuthListAck(message_sequence=1)
     )
     state = client._state
-    ticket = MagicMock(app=App(id=1824220), user=client.user, auth_ticket=b"active-ticket")
-    state._active_auth_tickets[1824220, 123] = ticket
+    tickets = {
+        (app_id, user_id): MagicMock(
+            app=App(id=app_id),
+            user=client.user if user_id == 123 else MagicMock(id64=user_id),
+            auth_ticket=f"{app_id}:{user_id}".encode(),
+        )
+        for app_id, user_id in removed + remaining
+    }
+    state._active_auth_tickets.update(tickets)
 
-    await state.deactivate_auth_session_tickets(ticket)
+    await state.deactivate_auth_session_tickets(*(tickets[key] for key in removed))
 
     message = send.call_args.args[0]
-    assert message.app_ids == [1824220]
-    assert message.tickets == []
-    assert not state._active_auth_tickets
+    assert set(message.app_ids) == {app_id for app_id, _ in removed + remaining}
+    assert [(entry.gameid, entry.ticket) for entry in message.tickets] == [
+        (app_id, tickets[app_id, user_id].auth_ticket) for app_id, user_id in remaining
+    ]
+    assert state._active_auth_tickets == {key: tickets[key] for key in remaining}
 
 
-@pytest.mark.parametrize("own_ticket_last", [False, True])
 @pytest.mark.asyncio
-async def test_mixed_ticket_removal_preserves_unrelated_tickets(
-    monkeypatch: pytest.MonkeyPatch, own_ticket_last: bool
-) -> None:
-    client = Client()
-    client.http.user = MagicMock(id64=123)
-    state = client._state
-    own = MagicMock(app=App(id=7), user=client.user)
-    other = MagicMock(app=App(id=8), user=MagicMock(id64=456))
-    keep = MagicMock(app=App(id=9), user=client.user)
-    state._active_auth_tickets.update({(7, 123): own, (8, 456): other, (9, 123): keep})
-    send = AsyncMock()
-    monkeypatch.setattr(state, "send_auth_list", send)
-    tickets = (other, own) if own_ticket_last else (own, other)
-
-    await state.deactivate_auth_session_tickets(*tickets)
-
-    assert state._active_auth_tickets == {(9, 123): keep}
-    send.assert_awaited_once_with(force_app_ids={7, 8})
+async def test_deactivate_requires_tickets() -> None:
+    with pytest.raises(AssertionError):
+        await Client()._state.deactivate_auth_session_tickets()
 
 
 @pytest.mark.parametrize("own_ticket", [False, True])
