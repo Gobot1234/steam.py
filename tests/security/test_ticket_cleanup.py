@@ -4,10 +4,30 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from steam.client import Client
+from steam.gateway import ConnectionClosed
 from steam.state import ConnectionState
 
 
 class TicketCleanup(unittest.IsolatedAsyncioTestCase):
+    async def test_close_tolerates_an_already_disconnected_gateway(self):
+        state = SimpleNamespace(
+            _active_auth_tickets={(1, 2): object()},
+            deactivate_auth_session_tickets=AsyncMock(side_effect=ConnectionClosed(SimpleNamespace(url="test"))),
+            handle_close=AsyncMock(),
+        )
+        client = SimpleNamespace(
+            _closed=False,
+            ws=object(),
+            _state=state,
+            change_presence=AsyncMock(),
+            http=SimpleNamespace(close=AsyncMock()),
+            _ready=asyncio.Event(),
+        )
+        client.is_closed = lambda: client._closed
+        await Client.close(client)
+        state.handle_close.assert_awaited_once()
+        client.http.close.assert_awaited_once()
+
     async def test_own_ticket_removal_notifies_steam(self):
         owner = SimpleNamespace(id64=123)
         ticket = SimpleNamespace(app=SimpleNamespace(id=1824220), user=owner)

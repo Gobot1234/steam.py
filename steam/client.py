@@ -441,6 +441,8 @@ class Client:
                         await self._state.handle_close()
                     except ConnectionClosed:
                         pass
+            except ConnectionClosed:
+                pass
             finally:
                 await self.http.close()
                 self._ready.clear()
