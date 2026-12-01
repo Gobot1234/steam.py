@@ -17,7 +17,7 @@ import sys
 import time
 import traceback
 from collections.abc import AsyncGenerator, Callable, Collection, Coroutine, Iterable, Sequence
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext, suppress
 from ipaddress import IPv4Address
 from typing import (
     TYPE_CHECKING,
@@ -89,6 +89,8 @@ if TYPE_CHECKING:
 __all__ = ("Client",)
 
 log = logging.getLogger(__name__)
+
+_CLOSE_TIMEOUT = 5
 
 CoroFunc: TypeAlias = Callable[..., Coroutine[Any, Any, Any]]
 F = TypeVar("F", bound=CoroFunc)
@@ -429,18 +431,28 @@ class Client:
 
         self._closed = True
 
-        if self.ws is not None:
-            try:
-                if self._state._active_auth_tickets:
-                    self._state._active_auth_tickets.clear()
-                    await self._state.deactivate_auth_session_tickets()
-                await self.change_presence(apps=[])  # disconnect from games
+        async def close_gateway() -> None:
+            with suppress(ConnectionClosed):
                 await self._state.handle_close()
+
+        async def deactivate_tickets_and_clear_presence() -> None:
+            try:
+                async with timeout(_CLOSE_TIMEOUT):
+                    tickets = tuple(self._state._active_auth_tickets.values())
+                    if tickets:
+                        await self._state.deactivate_auth_session_tickets(*tickets)
+                    await self.change_presence(apps=[])
             except ConnectionClosed:
                 pass
+            except TimeoutError:
+                log.warning("Timed out while deactivating session tickets. Some session tickets may still be active.")
 
-        await self.http.close()
-        self._ready.clear()
+        async with AsyncExitStack() as cleanup:
+            cleanup.callback(self._ready.clear)
+            cleanup.push_async_callback(self.http.close)
+            if self.ws is not None:
+                cleanup.push_async_callback(close_gateway)
+                cleanup.push_async_callback(deactivate_tickets_and_clear_presence)
 
     def clear(self) -> None:
         """Clears the internal state of the bot. After this, the bot can be considered "re-opened", i.e.
