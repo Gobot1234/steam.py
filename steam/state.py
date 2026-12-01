@@ -2165,8 +2165,7 @@ class ConnectionState:
         await self.send_auth_list()
 
     async def deactivate_auth_session_tickets(self, *tickets: AuthenticationTicket) -> None:
-        if not tickets:
-            return
+        assert tickets
         for ticket in tickets:
             try:
                 del self._active_auth_tickets[ticket.app.id, ticket.user.id64]

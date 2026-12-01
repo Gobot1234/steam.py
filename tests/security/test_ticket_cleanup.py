@@ -110,7 +110,8 @@ class TicketCleanup(unittest.IsolatedAsyncioTestCase):
         await ConnectionState.deactivate_auth_session_tickets(state, ticket)
         self.assertFalse(state._active_auth_tickets)
         state.send_auth_list.assert_awaited_once_with(force_app_ids={1824220})
-        await ConnectionState.deactivate_auth_session_tickets(state)
+        with self.assertRaises(AssertionError):
+            await ConnectionState.deactivate_auth_session_tickets(state)
         self.assertEqual(state.send_auth_list.await_count, 1)
 
     async def test_close_cleans_up_even_when_revocation_fails_or_is_cancelled(self):
