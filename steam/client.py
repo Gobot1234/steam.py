@@ -431,16 +431,22 @@ class Client:
 
         if self.ws is not None:
             try:
-                if self._state._active_auth_tickets:
-                    self._state._active_auth_tickets.clear()
-                    await self._state.deactivate_auth_session_tickets()
-                await self.change_presence(apps=[])  # disconnect from games
-                await self._state.handle_close()
-            except ConnectionClosed:
-                pass
-
-        await self.http.close()
-        self._ready.clear()
+                try:
+                    tickets = tuple(self._state._active_auth_tickets.values())
+                    if tickets:
+                        await self._state.deactivate_auth_session_tickets(*tickets)
+                    await self.change_presence(apps=[])  # disconnect from games
+                finally:
+                    try:
+                        await self._state.handle_close()
+                    except ConnectionClosed:
+                        pass
+            finally:
+                await self.http.close()
+                self._ready.clear()
+        else:
+            await self.http.close()
+            self._ready.clear()
 
     def clear(self) -> None:
         """Clears the internal state of the bot. After this, the bot can be considered "re-opened", i.e.

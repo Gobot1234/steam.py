@@ -2165,19 +2165,19 @@ class ConnectionState:
         await self.send_auth_list()
 
     async def deactivate_auth_session_tickets(self, *tickets: AuthenticationTicket) -> None:
-        assert tickets
+        if not tickets:
+            return
         for ticket in tickets:
             try:
                 del self._active_auth_tickets[ticket.app.id, ticket.user.id64]
             except KeyError:
                 log.debug("Ticket %r is not active", ticket)
 
-        if ticket.user == self.user:  # type: ignore  # ticket cannot be unbound
-            return  # can't deactivate our own ticket?
-        await self.send_auth_list()
+        # Include apps whose last ticket was removed so Steam sees revocations.
+        await self.send_auth_list(force_app_ids={ticket.app.id for ticket in tickets})
 
-    async def send_auth_list(self, force_app_id: AppID | None = None) -> None:
-        unique_app_ids = {app_id for app_id, _ in self._active_auth_tickets}
+    async def send_auth_list(self, force_app_id: AppID | None = None, *, force_app_ids: Iterable[AppID] = ()) -> None:
+        unique_app_ids = {app_id for app_id, _ in self._active_auth_tickets} | set(force_app_ids)
         if force_app_id is not None:
             unique_app_ids.add(force_app_id)
         log.info("Sending authentication list with %s active tickets", len(self._active_auth_tickets))
