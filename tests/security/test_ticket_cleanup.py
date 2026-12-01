@@ -10,6 +10,28 @@ from steam.state import ConnectionState
 
 
 class TicketCleanup(unittest.IsolatedAsyncioTestCase):
+    async def test_close_without_tickets_closes_gateway_before_http(self):
+        events = []
+        state = SimpleNamespace(
+            _active_auth_tickets={},
+            deactivate_auth_session_tickets=AsyncMock(),
+            handle_close=AsyncMock(side_effect=lambda: events.append("gateway")),
+        )
+        client = SimpleNamespace(
+            _closed=False,
+            ws=object(),
+            _state=state,
+            change_presence=AsyncMock(side_effect=lambda **kwargs: events.append("presence")),
+            http=SimpleNamespace(close=AsyncMock(side_effect=lambda: events.append("http"))),
+            _ready=asyncio.Event(),
+        )
+        client._ready.set()
+        client.is_closed = lambda: client._closed
+        await Client.close(client)
+        state.deactivate_auth_session_tickets.assert_not_awaited()
+        self.assertEqual(events, ["presence", "gateway", "http"])
+        self.assertFalse(client._ready.is_set())
+
     async def test_auth_list_accepts_optional_positional_or_keyword_app_ids(self):
         owner = SimpleNamespace(id64=123)
         active = SimpleNamespace(app=SimpleNamespace(id=7), user=owner, auth_ticket=b"active-ticket")
