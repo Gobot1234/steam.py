@@ -2176,10 +2176,8 @@ class ConnectionState:
         # Include apps whose last ticket was removed so Steam sees revocations.
         await self.send_auth_list(force_app_ids={ticket.app.id for ticket in tickets})
 
-    async def send_auth_list(self, force_app_id: AppID | None = None, *, force_app_ids: Iterable[AppID] = ()) -> None:
+    async def send_auth_list(self, force_app_ids: Iterable[AppID] = ()) -> None:
         unique_app_ids = {app_id for app_id, _ in self._active_auth_tickets} | set(force_app_ids)
-        if force_app_id is not None:
-            unique_app_ids.add(force_app_id)
         log.info("Sending authentication list with %s active tickets", len(self._active_auth_tickets))
 
         msg: client_server.CMsgClientAuthListAck = await self.ws.send_proto_and_wait(

@@ -5,10 +5,44 @@ from unittest.mock import AsyncMock
 
 from steam.client import Client
 from steam.gateway import ConnectionClosed
+from steam.protobufs import client_server
 from steam.state import ConnectionState
 
 
 class TicketCleanup(unittest.IsolatedAsyncioTestCase):
+    async def test_auth_list_accepts_optional_positional_or_keyword_app_ids(self):
+        owner = SimpleNamespace(id64=123)
+        active = SimpleNamespace(app=SimpleNamespace(id=7), user=owner, auth_ticket=b"active-ticket")
+        for args, kwargs, expected in (
+            ((), {}, {7}),
+            (([1824220],), {}, {7, 1824220}),
+            ((), {"force_app_ids": {1824220}}, {7, 1824220}),
+            (((app_id for app_id in (7, 1824220)),), {}, {7, 1824220}),
+        ):
+            with self.subTest(args=args, kwargs=kwargs):
+                state = SimpleNamespace(
+                    user=owner,
+                    _active_auth_tickets={(7, 123): active},
+                    _game_connect_bytes=[],
+                    _auth_seq_me=6,
+                    _auth_seq_them=3,
+                    _h_steam_pipe=1,
+                    ws=SimpleNamespace(
+                        send_proto_and_wait=AsyncMock(
+                            return_value=client_server.CMsgClientAuthListAck(message_sequence=7)
+                        )
+                    ),
+                )
+                await ConnectionState.send_auth_list(state, *args, **kwargs)
+                call = state.ws.send_proto_and_wait.call_args
+                message = call.args[0]
+                self.assertEqual(set(message.app_ids), expected)
+                self.assertEqual(len(message.tickets), 1)
+                self.assertEqual(message.tickets[0].gameid, 7)
+                self.assertEqual(message.tickets[0].ticket, b"active-ticket")
+                self.assertEqual(state._auth_seq_me, 7)
+                self.assertEqual(state._auth_seq_them, 7)
+
     async def test_close_without_gateway_still_closes_http_and_clears_ready(self):
         for error in (None, RuntimeError("HTTP close failed")):
             with self.subTest(error=error):
