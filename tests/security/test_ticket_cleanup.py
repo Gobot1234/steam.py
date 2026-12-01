@@ -9,6 +9,47 @@ from steam.state import ConnectionState
 
 
 class TicketCleanup(unittest.IsolatedAsyncioTestCase):
+    async def test_close_without_gateway_still_closes_http_and_clears_ready(self):
+        for error in (None, RuntimeError("HTTP close failed")):
+            with self.subTest(error=error):
+                client = SimpleNamespace(
+                    _closed=False,
+                    ws=None,
+                    http=SimpleNamespace(close=AsyncMock(side_effect=error)),
+                    _ready=asyncio.Event(),
+                )
+                client._ready.set()
+                client.is_closed = lambda: client._closed
+                if error is None:
+                    await Client.close(client)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "HTTP close failed"):
+                        await Client.close(client)
+                client.http.close.assert_awaited_once()
+                self.assertFalse(client._ready.is_set())
+
+    async def test_gateway_disconnect_does_not_hide_revocation_failure(self):
+        state = SimpleNamespace(
+            _active_auth_tickets={(1, 2): object()},
+            deactivate_auth_session_tickets=AsyncMock(side_effect=RuntimeError("revocation failed")),
+            handle_close=AsyncMock(side_effect=ConnectionClosed(SimpleNamespace(url="test"))),
+        )
+        client = SimpleNamespace(
+            _closed=False,
+            ws=object(),
+            _state=state,
+            change_presence=AsyncMock(),
+            http=SimpleNamespace(close=AsyncMock()),
+            _ready=asyncio.Event(),
+        )
+        client._ready.set()
+        client.is_closed = lambda: client._closed
+        with self.assertRaisesRegex(RuntimeError, "revocation failed"):
+            await Client.close(client)
+        state.handle_close.assert_awaited_once()
+        client.http.close.assert_awaited_once()
+        self.assertFalse(client._ready.is_set())
+
     async def test_close_tolerates_an_already_disconnected_gateway(self):
         state = SimpleNamespace(
             _active_auth_tickets={(1, 2): object()},

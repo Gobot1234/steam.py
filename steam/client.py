@@ -17,7 +17,7 @@ import sys
 import time
 import traceback
 from collections.abc import AsyncGenerator, Callable, Collection, Coroutine, Iterable, Sequence
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext, suppress
 from ipaddress import IPv4Address
 from typing import (
     TYPE_CHECKING,
@@ -429,26 +429,20 @@ class Client:
 
         self._closed = True
 
-        if self.ws is not None:
-            try:
+        async with AsyncExitStack() as cleanup:
+            cleanup.callback(self._ready.clear)
+            cleanup.push_async_callback(self.http.close)
+            if self.ws is not None:
                 try:
                     tickets = tuple(self._state._active_auth_tickets.values())
                     if tickets:
                         await self._state.deactivate_auth_session_tickets(*tickets)
                     await self.change_presence(apps=[])  # disconnect from games
+                except ConnectionClosed:
+                    pass
                 finally:
-                    try:
+                    with suppress(ConnectionClosed):
                         await self._state.handle_close()
-                    except ConnectionClosed:
-                        pass
-            except ConnectionClosed:
-                pass
-            finally:
-                await self.http.close()
-                self._ready.clear()
-        else:
-            await self.http.close()
-            self._ready.clear()
 
     def clear(self) -> None:
         """Clears the internal state of the bot. After this, the bot can be considered "re-opened", i.e.
