@@ -164,8 +164,13 @@ class ManifestPathIO:
         return found
 
     async def read1(self, n: int = -1, /) -> bytes:
-        if len(self._buffer) < n or n == -1:
+        if (len(self._buffer) < n or n == -1) and self._chunk_idx < len(self._path.chunks):
             await self._get(self._path.chunks[self._chunk_idx])
+
+        if n == -1:
+            found = bytes(self._buffer)
+            self._buffer.clear()
+            return found
 
         found = bytes(self._buffer[:n])
         self._buffer = self._buffer[n:]
@@ -174,6 +179,9 @@ class ManifestPathIO:
     async def readuntil(self, separator: bytes = b"\n", /) -> bytes:
         while (idx := self._buffer.find(separator)) == -1 and self._chunk_idx != len(self._path.chunks):
             await self._get(self._path.chunks[self._chunk_idx])
+
+        if idx == -1:  # Return the remaining bytes if EOF and separator not found.
+            idx = len(self._buffer)
 
         found = bytes(self._buffer[: idx + len(separator)])
         self._buffer = self._buffer[idx + len(separator) :]
@@ -190,8 +198,9 @@ class ManifestPathIO:
 
         return await self.read1()
 
-    async def readchunk(self) -> tuple[bytes, Literal[True]]:
-        return await self.read1(), True
+    async def readchunk(self) -> tuple[bytes, Literal[True, False]]:
+        data = await self.read1()
+        return (data, True) if data else (b"", False)
 
     async def readexactly(self, n: int, /) -> bytes:
         data = await self.read(n)

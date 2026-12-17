@@ -83,8 +83,7 @@ async def test_iter_lines() -> None:
     async with make_manifestpath([b"one\ntw", b"o\n"]).open() as io:
         assert [line async for line in io] == [b"one\n", b"two\n"]
 
-# Known bugs marked xfail.
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="readuntil() drops a final line with no newline")
+
 @pytest.mark.asyncio
 async def test_iter_lines_without_final_newline() -> None:
     async with make_manifestpath().open() as io:
@@ -97,7 +96,6 @@ async def test_iter_chunked() -> None:
         assert [part async for part in io.iter_chunked(5)] == [b"one\nt", b"wo\nla", b"st"]
 
 
-@pytest.mark.xfail(strict=True, raises=IndexError, reason="read1() indexes past the last chunk")
 @pytest.mark.asyncio
 async def test_iter_chunks() -> None:
     received = bytearray()
@@ -106,12 +104,11 @@ async def test_iter_chunks() -> None:
         async for data, _ in io.iter_chunks():
             received += data
             calls += 1
-            # readchunk() always returns True, so manually end test
+            # readchunk() always returned True, so manually end test
             assert calls <= len(CHUNKS) + 1, "iter_chunks() did not stop at end of file"
     assert received == DECODED_CONTENT
 
 
-@pytest.mark.xfail(strict=True, raises=IndexError, reason="read1() indexes past the last chunk")
 @pytest.mark.asyncio
 async def test_iter_any() -> None:
     async with make_manifestpath().open() as io:
