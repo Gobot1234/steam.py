@@ -72,8 +72,8 @@ optional = true
 [tool.poetry.group.dev.dependencies]
 black = "^23.1"
 isort = "^5.10"
-pytest = ">=7.1,<9.0"
-pytest-asyncio = ">=0.21,<0.24"
+pytest = "^9.2.0"
+pytest-asyncio = "^1.5.0"
 pre-commit = "^3.1"
 poethepoet = ">=0.24,<0.26"
 blacken-docs = "^1.12"
@@ -184,6 +184,7 @@ ignore = ["docs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
 
 [build-system]
 requires = ["poetry-core>=1.1.0,<2", "tomli; python_version < '3.11'"]
