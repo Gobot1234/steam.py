@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from operator import attrgetter, methodcaller
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, Final, Literal, TypeGuard, cast, overload
+from typing import TYPE_CHECKING, Any, Final, TypeGuard, cast, overload
 from zipfile import BadZipFile, ZipFile
 from zlib import crc32
 
@@ -198,7 +198,7 @@ class ManifestPathIO:
 
         return await self.read1()
 
-    async def readchunk(self) -> tuple[bytes, Literal[True, False]]:
+    async def readchunk(self) -> tuple[bytes, bool]:
         data = await self.read1()
         return (data, True) if data else (b"", False)
 
