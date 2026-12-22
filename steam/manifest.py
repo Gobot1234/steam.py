@@ -15,11 +15,11 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from operator import attrgetter, methodcaller
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, Final, Literal, TypeGuard, cast, overload
+from typing import TYPE_CHECKING, Any, Final, TypeGuard, cast, overload
 from zipfile import BadZipFile, ZipFile
 from zlib import crc32
 
-from aiohttp.streams import AsyncStreamReaderMixin
+from aiohttp.streams import AsyncStreamIterator, ChunkTupleAsyncStreamIterator
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from multidict import MultiDict
 
@@ -117,7 +117,7 @@ def unzip(data: bytes, /) -> bytes:
 
 
 @dataclass(slots=True)
-class ManifestPathIO(AsyncStreamReaderMixin):
+class ManifestPathIO:
     _path: ManifestPath
     _key: bytes
     _chunk_idx: int = 0
@@ -129,6 +129,9 @@ class ManifestPathIO(AsyncStreamReaderMixin):
     async def __aexit__(self, *args: object) -> None:
         self._buffer.clear()
         self._chunk_idx = len(self._path.chunks)
+
+    def __aiter__(self) -> AsyncStreamIterator[bytes]:
+        return AsyncStreamIterator(self.readline)
 
     async def _get(self, chunk: PayloadFileMappingChunkData) -> None:
         data = await self._path._manifest.server.get(f"depot/{self._path._manifest.depot_id}/chunk/{chunk.sha.hex()}")
@@ -161,8 +164,13 @@ class ManifestPathIO(AsyncStreamReaderMixin):
         return found
 
     async def read1(self, n: int = -1, /) -> bytes:
-        if len(self._buffer) < n or n == -1:
+        if (len(self._buffer) < n or n == -1) and self._chunk_idx < len(self._path.chunks):
             await self._get(self._path.chunks[self._chunk_idx])
+
+        if n == -1:
+            found = bytes(self._buffer)
+            self._buffer.clear()
+            return found
 
         found = bytes(self._buffer[:n])
         self._buffer = self._buffer[n:]
@@ -171,6 +179,9 @@ class ManifestPathIO(AsyncStreamReaderMixin):
     async def readuntil(self, separator: bytes = b"\n", /) -> bytes:
         while (idx := self._buffer.find(separator)) == -1 and self._chunk_idx != len(self._path.chunks):
             await self._get(self._path.chunks[self._chunk_idx])
+
+        if idx == -1:  # Return the remaining bytes if EOF and separator not found.
+            idx = len(self._buffer)
 
         found = bytes(self._buffer[: idx + len(separator)])
         self._buffer = self._buffer[idx + len(separator) :]
@@ -187,8 +198,9 @@ class ManifestPathIO(AsyncStreamReaderMixin):
 
         return await self.read1()
 
-    async def readchunk(self) -> tuple[bytes, Literal[True]]:
-        return await self.read1(), True
+    async def readchunk(self) -> tuple[bytes, bool]:
+        data = await self.read1()
+        return (data, True) if data else (b"", False)
 
     async def readexactly(self, n: int, /) -> bytes:
         data = await self.read(n)
@@ -201,6 +213,18 @@ class ManifestPathIO(AsyncStreamReaderMixin):
         content = bytes(self._buffer[:n]) if n != -1 else bytes(self._buffer)
         self._buffer = self._buffer[n:]
         return content
+
+    def iter_chunked(self, n: int) -> AsyncStreamIterator[bytes]:
+        """Iterate over chunks of maximum size `n`."""
+        return AsyncStreamIterator(lambda: self.read(n))
+
+    def iter_any(self) -> AsyncStreamIterator[bytes]:
+        """Iterate over chunks of any size available."""
+        return AsyncStreamIterator(self.readany)
+
+    def iter_chunks(self) -> ChunkTupleAsyncStreamIterator:
+        """Iterate over chunks as returned by the `ManifestPathIO.readchunk` method."""
+        return ChunkTupleAsyncStreamIterator(self)  # type: ignore[arg-type]  # Not a real StreamReader
 
 
 def _manifest_parts(filename: str, /) -> list[str]:

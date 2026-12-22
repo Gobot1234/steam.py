@@ -149,6 +149,7 @@ class Ban:
         return self._market_banned
 
 
+@runtime_checkable
 class StreamReaderProto(Protocol):
     def __aiter__(self) -> AsyncStreamIterator[bytes]: ...
 
