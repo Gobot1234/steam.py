@@ -447,7 +447,7 @@ class Client:
             except TimeoutError:
                 log.warning("Timed out while deactivating session tickets. Some session tickets may still be active.")
 
-        async with AsyncExitStack() as cleanup:
+        async with AsyncExitStack() as cleanup:  # LIFO
             cleanup.callback(self._ready.clear)
             cleanup.push_async_callback(self.http.close)
             if self.ws is not None:
