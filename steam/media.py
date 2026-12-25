@@ -126,8 +126,7 @@ class Media:
         try:
             size = os.stat(self.fp.fileno()).st_size - self._tell  # noqa: PTH116
         except OSError:  # slow fallback
-            size = len(self.fp.read())
-            self.fp.seek(self._tell)
+            size = len(self.read())
         if size > 1024 * 1024 * 10:  # 10MiB
             raise ValueError("File is too large to upload")
         return size
