@@ -105,54 +105,66 @@ class HTTPClient:
 
         r = data = None
         for tries in range(5):
-            async with self._session.request(
-                method, url, **kwargs, proxy=self.proxy, proxy_auth=self.proxy_auth, ssl=self.ssl
-            ) as r:  # noqa: F811
-                log.debug("%s %s with PAYLOAD: %s has returned %d", method, r.url, payload, r.status)
+            try:
+                async with self._session.request(
+                    method, url, **kwargs, proxy=self.proxy, proxy_auth=self.proxy_auth, ssl=self.ssl
+                ) as r:  # noqa: F811
+                    log.debug("%s %s with PAYLOAD: %s has returned %d", method, r.url, payload, r.status)
 
-                # even errors have text involved in them so this is safe to call
-                data = await json_or_text(r)
+                    # even errors have text involved in them so this is safe to call
+                    data = await json_or_text(r)
 
-                # the request was successful so just return the text/json
-                if 200 <= r.status < 300:
-                    log.debug("%s %s has received %s", method, r.url, data)
-                    return data
+                    # the request was successful so just return the text/json
+                    if 200 <= r.status < 300:
+                        log.debug("%s %s has received %s", method, r.url, data)
+                        return data
 
-                # we are being rate limited
-                elif r.status == 429:
-                    try:
-                        # I haven't been able to get any X-Retry-After headers from the API, but we should probably still
-                        # handle it
-                        delay = float(r.headers["X-Retry-After"])
-                    except KeyError:  # steam being un-helpful as usual
-                        delay = 2**tries
-                    log.warning("We are being rate limited sleeping for %s seconds", delay)
-                    await asyncio.sleep(delay)
+                    # we are being rate limited
+                    elif r.status == 429:
+                        try:
+                            # I haven't been able to get any X-Retry-After headers from the API, but we should probably still
+                            # handle it
+                            delay = float(r.headers["X-Retry-After"])
+                        except KeyError:  # steam being un-helpful as usual
+                            delay = 2**tries
+                        log.warning("We are being rate limited sleeping for %s seconds", delay)
+                        await asyncio.sleep(delay)
+                        continue
+
+                    # we've received a 500 or 502, an unconditional retry
+                    elif r.status in {500, 502}:
+                        await asyncio.sleep(1 + tries * 3)
+                        continue
+
+                    elif r.status == 401:
+                        if "key" in kwargs.get("params", ()) and (
+                            isinstance(data, str)
+                            and "Access is denied. Retrying will not help. Please verify your <pre>key=</pre>" in data
+                        ):  # api key either got revoked or it was never valid, time to fetch a new key
+                            key = await self.get_api_key()
+                            assert key is not None
+                            kwargs["params"]["key"] = key
+                            continue  # retry with our new key
+                        raise errors.HTTPException(r, data)
+
+                    # the usual error cases
+                    elif r.status == 403:
+                        raise errors.Forbidden(r, data)
+                    elif r.status == 404:
+                        raise errors.NotFound(r, data)
+                    else:
+                        raise errors.HTTPException(r, data)
+            except (
+                aiohttp.ClientPayloadError,
+                aiohttp.ServerDisconnectedError,
+                aiohttp.ClientOSError,
+                ConnectionResetError,
+            ) as e:
+                if tries < 4:
+                    log.warning("%s %s failed with %r, retrying...", method, url, e)
+                    await asyncio.sleep(1 + tries * 2)
                     continue
-
-                # we've received a 500 or 502, an unconditional retry
-                elif r.status in {500, 502}:
-                    await asyncio.sleep(1 + tries * 3)
-                    continue
-
-                elif r.status == 401:
-                    if "key" in kwargs.get("params", ()) and (
-                        isinstance(data, str)
-                        and "Access is denied. Retrying will not help. Please verify your <pre>key=</pre>" in data
-                    ):  # api key either got revoked or it was never valid, time to fetch a new key
-                        key = await self.get_api_key()
-                        assert key is not None
-                        kwargs["params"]["key"] = key
-                        continue  # retry with our new key
-                    raise errors.HTTPException(r, data)
-
-                # the usual error cases
-                elif r.status == 403:
-                    raise errors.Forbidden(r, data)
-                elif r.status == 404:
-                    raise errors.NotFound(r, data)
-                else:
-                    raise errors.HTTPException(r, data)
+                raise
 
         assert r is not None
         # we've run out of retries, raise
