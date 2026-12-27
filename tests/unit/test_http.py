@@ -31,7 +31,7 @@ class _FakeResponse:
         return None
 
 
-def _make_http_client(responses: list[_FakeResponse | Exception]) -> HTTPClient:
+def _make_http_client(responses: list[_FakeResponse | Exception]) -> tuple[HTTPClient, MagicMock]:
     http = HTTPClient(MagicMock())
     iterator = iter(responses)
 
@@ -44,7 +44,7 @@ def _make_http_client(responses: list[_FakeResponse | Exception]) -> HTTPClient:
     session = MagicMock()
     session.request.side_effect = fake_request
     http._session = session
-    return http
+    return http, session
 
 
 @pytest.mark.asyncio
@@ -58,7 +58,7 @@ async def test_request_retries_on_client_payload_error(monkeypatch: pytest.Monke
     )
     payload_err.__cause__ = ContentLengthError("Not enough data for satisfy content length header.")
 
-    http = _make_http_client(
+    http, session = _make_http_client(
         [
             _FakeResponse(200, payload_err),
             _FakeResponse(200, '{"response": {"ok": true}}'),
@@ -67,7 +67,7 @@ async def test_request_retries_on_client_payload_error(monkeypatch: pytest.Monke
 
     result = await http.request("GET", "https://example.com/test", api_needs_auth=False)
     assert result == {"response": {"ok": True}}
-    assert http._session.request.call_count == 2
+    assert session.request.call_count == 2
     sleep.assert_awaited_once_with(1)
 
 
@@ -76,7 +76,7 @@ async def test_request_retries_on_server_disconnected_and_connection_reset(monke
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep)
 
-    http = _make_http_client(
+    http, session = _make_http_client(
         [
             aiohttp.ServerDisconnectedError("Server disconnected"),
             ConnectionResetError("Connection reset by peer"),
@@ -86,7 +86,7 @@ async def test_request_retries_on_server_disconnected_and_connection_reset(monke
 
     result = await http.request("GET", "https://example.com/test", api_needs_auth=False)
     assert result == {"ok": 1}
-    assert http._session.request.call_count == 3
+    assert session.request.call_count == 3
     assert [call.args[0] for call in sleep.await_args_list] == [1, 3]
 
 
@@ -95,10 +95,10 @@ async def test_request_reraises_client_payload_error_after_retries_exhausted(mon
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, "sleep", sleep)
 
-    http = _make_http_client([_FakeResponse(200, aiohttp.ClientPayloadError("truncated")) for _ in range(5)])
+    http, session = _make_http_client([_FakeResponse(200, aiohttp.ClientPayloadError("truncated")) for _ in range(5)])
 
     with pytest.raises(aiohttp.ClientPayloadError, match="truncated"):
         await http.request("GET", "https://example.com/test", api_needs_auth=False)
 
-    assert http._session.request.call_count == 5
+    assert session.request.call_count == 5
     assert [call.args[0] for call in sleep.await_args_list] == [1, 3, 5, 7]
