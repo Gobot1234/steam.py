@@ -432,7 +432,11 @@ class ConnectionState:
                             if clan_invitees is None:
                                 clan_invitees = await self.http.get_clan_invitees()
 
-                            invitee = await self._maybe_user(clan_invitees[id.id64])
+                            invitee_id = clan_invitees.get(id.id64)
+                            if invitee_id is None:
+                                log.debug("Unknown inviter for clan invite %s (%s)", id, relationship)
+                                continue
+                            invitee = await self._maybe_user(invitee_id)
                             try:
                                 clan = await self.fetch_clan(id.id64)
                             except WSException:
